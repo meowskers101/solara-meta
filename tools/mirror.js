@@ -76,6 +76,50 @@ function walk(dir) {
 
 function sha1(buf) { return crypto.createHash('sha1').update(buf).digest('hex'); }
 
+// Polyfrost mods left out of Solara's starter mod lists: Polydium (ships its own OneConfig, checks
+// Polyfrost for updates) and Polyfrost Plus (Polyfrost's chat and cosmetics)
+const REMOVED_MODS = /^mods\/(polydium|polyplus)[-_]/i;
+
+function stripPolyfrostMods() {
+  const { execFileSync } = require('child_process');
+  const javaHome = process.env.JAVA_HOME || path.join(require('os').homedir(), '.jdks', 'jdk-25.0.4.1+1');
+  const jarTool = path.join(javaHome, 'bin', process.platform === 'win32' ? 'jar.exe' : 'jar');
+  const bundles = path.join(ROOT, 'data', 'oneclient', 'bundles');
+  let changed = 0;
+  for (const channel of ['stable', 'nightly']) {
+    const dir = path.join(bundles, channel);
+    const metaFile = path.join(dir, 'metadata.json');
+    if (!fs.existsSync(metaFile)) continue;
+    const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+    for (const pack of fs.readdirSync(dir).filter(n => n.endsWith('.mrpack'))) {
+      const packPath = path.join(dir, pack);
+      const tmp = fs.mkdtempSync(path.join(require('os').tmpdir(), 'pack-'));
+      execFileSync(jarTool, ['xf', packPath, 'modrinth.index.json'], { cwd: tmp });
+      const indexPath = path.join(tmp, 'modrinth.index.json');
+      const index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+      const kept = index.files.filter(f => !REMOVED_MODS.test(f.path));
+      if (kept.length !== index.files.length) {
+        index.files = kept;
+        fs.writeFileSync(indexPath, JSON.stringify(index, null, 2));
+        execFileSync(jarTool, ['uMf', packPath, 'modrinth.index.json'], { cwd: tmp });
+        const sum = sha1(fs.readFileSync(packPath));
+        (function visit(o) {
+          if (Array.isArray(o)) return o.forEach(visit);
+          if (!o || typeof o !== 'object') return;
+          if (typeof o.path === 'string' && o.path.endsWith(`/${channel}/${pack}`) && 'sha1' in o) o.sha1 = sum;
+          Object.values(o).forEach(visit);
+        })(meta);
+        changed++;
+      }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+    fs.writeFileSync(metaFile, JSON.stringify(meta, null, 4));
+  }
+  console.log(`Polydium and Polyfrost Plus removed from ${changed} starter mod lists`);
+}
+
+if (process.argv.includes('--strip-only')) { stripPolyfrostMods(); return; }
+
 (async () => {
   for (const src of SOURCES) fs.rmSync(path.join(ROOT, src.dir), { recursive: true, force: true });
   for (const src of SOURCES) { console.log(`mirroring ${src.from}`); await crawl(src); }
@@ -139,6 +183,7 @@ function sha1(buf) { return crypto.createHash('sha1').update(buf).digest('hex');
     console.log(`checksums updated in ${path.relative(ROOT, f)}: ${fixed}`);
   }
 
+  stripPolyfrostMods();
   console.log(`done: ${seen.size} paths visited`);
   if (skipped.size) console.log(`not mirrored (game jars, still downloaded from Polyfrost):\n  ${[...skipped].slice(0, 20).join('\n  ')}${skipped.size > 20 ? `\n  ... ${skipped.size} total` : ''}`);
   if (failed.length) console.log(`failed:\n  ${failed.slice(0, 20).join('\n  ')}${failed.length > 20 ? `\n  ... ${failed.length} total` : ''}`);
